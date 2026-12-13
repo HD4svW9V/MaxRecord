@@ -6,7 +6,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="theme-color" content="#92400e">
-    <title>マックスの健康日記 🐾 ver2.3</title>
+    <title>マックスの健康日記 🐾 ver2.4</title>
 
     <!-- ファビコン（SVGアイコン） -->
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🐾</text></svg>">
@@ -24,7 +24,7 @@
         import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, collection, query, orderBy, limit, addDoc, deleteDoc, updateDoc, doc, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-        const APP_VERSION = "ver2.3";
+        const APP_VERSION = "ver2.4";
 
         /* ==========================================================================
            ユーティリティ & 計算ロジック
@@ -102,6 +102,7 @@
         };
 
         // お水（器ごと計量：お皿は任意）
+        const EVAPORATION_GRAMS = 15;
         const prepareWater = (water) => {
             const res = { ...water };
             res.dish = res.dish ? String(res.dish).trim() : '';
@@ -114,22 +115,15 @@
             if (res.waterAction === 'serve') {
                 res.serveMl = grams(res.serveMl, 'セット時の重さ(器込み)');
                 res.isClosed = Boolean(res.isClosed);
-            } else if (res.waterAction === 'discard') {
-                res.discardMl = grams(res.discardMl, '回収時の重さ(器込み)');
-                if (res.serveMl !== undefined && res.serveMl !== '') {
-                    res.serveMl = grams(res.serveMl, 'セット時の重さ(器込み)');
-                    if (res.discardMl > res.serveMl) {
-                        throw new Error('回収時の重さがセット時を超えています。入力値を確認してください。');
-                    }
-                    res.drunkMl = round1(res.serveMl - res.discardMl);
-                }
-            } else if (res.waterAction === 'instant') {
+                delete res.evaporationGrams;
+            } else if (['discard', 'instant'].includes(res.waterAction)) {
                 res.serveMl = grams(res.serveMl, 'セット時の重さ(器込み)');
                 res.discardMl = grams(res.discardMl, '回収時の重さ(器込み)');
                 if (res.discardMl > res.serveMl) {
                     throw new Error('回収時の重さがセット時を超えています。入力値を確認してください。');
                 }
-                res.drunkMl = round1(res.serveMl - res.discardMl);
+                res.evaporationGrams = res.evaporationGrams === EVAPORATION_GRAMS ? EVAPORATION_GRAMS : 0;
+                res.drunkMl = Math.max(0, round1(res.serveMl - res.discardMl - res.evaporationGrams));
             } else {
                 if (res.ml !== undefined && res.ml !== '') {
                     res.ml = grams(res.ml, '飲水量 (g)', true);
@@ -237,8 +231,7 @@
         createApp({
             setup() {
                 const logs = ref([]);
-                const voiceLogs = ref([]);
-                const currentTab = ref('input'); // 'input' | 'bi' | 'voice'
+                const currentTab = ref('input'); // 'input' | 'bi'
                 const activeCategory = ref(null);
                 const editingLogId = ref(null);
                 const deletingLogId = ref(null);
@@ -260,7 +253,6 @@
                 let db = null;
                 let unsubscribeFirestore = null;
                 let healthSubscriptionId = 0;
-                let unsubscribeVoiceLogs = null;
 
                 const notify = (msg, duration = 1500, type = 'success') => {
                     bannerNotice.value = msg;
@@ -273,7 +265,7 @@
                 const form = ref({
                     timestamp: '',
                     food: { type: 'ドライ', dish: '', productName: '', note: '', dryAction: 'serve', serveGrams: '', discardGrams: '', grams: '', targetServeLogId: '' },
-                    water: { waterAction: 'serve', dish: '', serveMl: '', discardMl: '', drunkMl: '', targetServeLogId: '', ml: '', note: '' },
+                    water: { waterAction: 'serve', dish: '', serveMl: '', discardMl: '', drunkMl: '', evaporationGrams: 0, targetServeLogId: '', ml: '', note: '' },
                     toilet: { type: 'おしっこ', amount: '普通', note: '' },
                     fluid: { hasFluid: false, fluidMl: 80, hasAppetiteStimulant: false, hasKidneyMedicine: false, hasAntiemetic: false, note: '' },
                     notice: { description: '' },
@@ -302,7 +294,6 @@
                             currentUser.value = user;
                             if (user) {
                                 listenToFirestore();
-                                listenToVoiceLogs();
                             } else {
                                 isOnline.value = false;
                             }
@@ -360,24 +351,6 @@
                         console.error("Firestore Snapshot Error:", err);
                         syncError.value = "取得できません。再読み込みしてください。";
                         isOnline.value = false;
-                    });
-                };
-
-                // 音声結果ログ（voice_task_logs）の購読
-                const listenToVoiceLogs = () => {
-                    if (!currentUser.value) return;
-                    if (unsubscribeVoiceLogs) unsubscribeVoiceLogs();
-
-                    const voiceColRef = collection(db, 'artifacts', appId, 'public', 'data', 'voice_task_logs');
-                    const vq = query(voiceColRef, orderBy('createdAt', 'desc'), limit(50));
-                    unsubscribeVoiceLogs = onSnapshot(vq, (snapshot) => {
-                        const vList = [];
-                        snapshot.forEach((docSnap) => {
-                            vList.push({ id: docSnap.id, ...docSnap.data() });
-                        });
-                        voiceLogs.value = vList;
-                    }, (err) => {
-                        console.error("Voice logs snapshot error:", err);
                     });
                 };
 
@@ -455,7 +428,7 @@
                     activeCategory.value = category;
                     form.value.timestamp = getCurrentDateTimeString();
                     form.value.food = { type: 'ドライ', dish: '', productName: '', note: '', dryAction: 'serve', serveGrams: '', discardGrams: '', grams: '', targetServeLogId: '' };
-                    form.value.water = { waterAction: 'serve', dish: '', serveMl: '', discardMl: '', drunkMl: '', targetServeLogId: '', ml: '', note: '' };
+                    form.value.water = { waterAction: 'serve', dish: '', serveMl: '', discardMl: '', drunkMl: '', evaporationGrams: 0, targetServeLogId: '', ml: '', note: '' };
                     form.value.toilet = { type: 'おしっこ', amount: '普通', note: '' };
                     form.value.fluid = { hasFluid: false, fluidMl: 80, hasAppetiteStimulant: false, hasKidneyMedicine: false, hasAntiemetic: false, note: '' };
                     form.value.notice = { description: '' };
@@ -486,6 +459,7 @@
                             form.value.water = {
                                 ...log.details,
                                 waterAction: log.details.waterAction,
+                                evaporationGrams: log.details.evaporationGrams ?? 0,
                                 dish: log.details?.dish || '',
                                 serveMl: log.details?.serveMl ?? '',
                                 discardMl: log.details?.discardMl ?? '',
@@ -555,6 +529,12 @@
                 const setNowToForm = () => { form.value.timestamp = getCurrentDateTimeString(); };
                 const labels = { food: 'ごはん', water: '水', toilet: 'トイレ', fluid: '補液等', symptom: '異変', notice: '気付きメモ' };
 
+                const alreadyAdjusted = computed(() => logs.value.some(log =>
+                    log.category === 'water' && log.id !== editingLogId.value &&
+                    log.details?.evaporationGrams > 0 &&
+                    (log.details.effectiveDate || log.timestamp?.slice(0, 10)) === form.value.timestamp?.slice(0, 10)
+                ));
+
                 const saveLog = async () => {
                     if (isSaving.value) return;
                     if (!isOnline.value || !currentUser.value) {
@@ -574,7 +554,12 @@
                             : { ...form.value[category] };
 
                         if (category === 'food' && ['instant', 'discard'].includes(details.dryAction)) details.effectiveDate = timestamp.slice(0, 10);
-                        if (category === 'water' && ['instant', 'discard'].includes(details.waterAction)) details.effectiveDate = timestamp.slice(0, 10);
+                        if (category === 'water' && ['instant', 'discard'].includes(details.waterAction)) {
+                            details.effectiveDate = timestamp.slice(0, 10);
+                            if (details.evaporationGrams && alreadyAdjusted.value) {
+                                throw new Error('この日はすでに蒸発分を差し引いています。チェックを外してください。');
+                            }
+                        }
                         if (category === 'fluid' && details.hasFluid) details.fluidMl = grams(details.fluidMl ?? 80, '補液量');
                         if (category === 'fluid' && !details.hasFluid) details.fluidMl = '';
                         // 補液等のバリデーション文言を「備考」に更新
@@ -637,8 +622,8 @@
                                 }
                                 d.serveMl = target.details?.serveMl;
                                 d.dish = target.details?.dish || d.dish || '';
-                                if (d.discardMl > d.serveMl) throw new Error('回収時の重さがセット時を超えています。');
-                                d.drunkMl = round1(d.serveMl - d.discardMl);
+                                // 保存直前に取得したセット重量でプレビューと同じ計算を行う。
+                                Object.assign(d, prepareWater(d));
                             }
 
                             tx.set(targetDocRef, { ...(old || {}), category, title: labels[category], timestamp, details: d, updatedAt: now, createdAt: old?.createdAt || now });
@@ -942,12 +927,12 @@
                 };
 
                 return {
-                    APP_VERSION,
+                    APP_VERSION, EVAPORATION_GRAMS, alreadyAdjusted,
                     categories, weekly, todayHealth, recentNotes, selectServe, selectWaterServe, foodPreview, waterPreview, printReport,
                     reportDays, reportData, reportNotes, reportRows, countSeries, reportX, reportY, reportYWater, reportSegments, reportWaterSegments, maxGrams, maxCounts,
                     syncError, bannerNotice, bannerType, syncedAt, filterCategory, filteredLogs, activeServes, activeWaterServes,
                     openDiscardModal, openDiscardWaterModal, setNowToForm, round1,
-                    logs, voiceLogs, currentTab, activeCategory, editingLogId, deletingLogId, form, todayStr,
+                    logs, currentTab, activeCategory, editingLogId, deletingLogId, form, todayStr,
                     isOnline, isSaving, openModal, openEditModal, closeModal, saveLog, executeDeleteLog,
                     formatTime, formatMMDDDay, recentFoodDishes, recentFoodProducts, recentWaterDishes,
                     hasMoreLogs, loadMoreLogs
@@ -988,7 +973,7 @@
             </div>
         </header>
 
-        <!-- 3タブ切り替え -->
+        <!-- タブ切り替え -->
         <div class="no-print flex bg-slate-200/80 p-1 rounded-2xl mb-5 shadow-inner gap-1">
             <button @click="currentTab = 'input'" 
                 class="flex-1 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1"
@@ -999,12 +984,6 @@
                 class="flex-1 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1"
                 :class="currentTab === 'bi' ? 'bg-white text-amber-800 shadow-sm' : 'text-slate-600 hover:text-slate-800'">
                 <i class="fa-solid fa-chart-line"></i> 週間分析
-            </button>
-            <button @click="currentTab = 'voice'" 
-                class="flex-1 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1"
-                :class="currentTab === 'voice' ? 'bg-white text-amber-800 shadow-sm' : 'text-slate-600 hover:text-slate-800'">
-                <i class="fa-solid fa-microphone text-emerald-600"></i> 音声結果
-                <span v-if="voiceLogs.length > 0" class="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block"></span>
             </button>
         </div>
 
@@ -1199,7 +1178,7 @@
                                     </p>
                                     <template v-else>
                                         <p class="font-bold text-cyan-700">実飲水量 {{ log.details.drunkMl }}g</p>
-                                        <p class="text-[10px] text-slate-400">セット時 {{ log.details.serveMl }}g − 回収時 {{ log.details.discardMl }}g / 計量日 {{ log.details.effectiveDate }}</p>
+                                        <p class="text-[10px] text-slate-400">セット時 {{ log.details.serveMl }}g − 回収時 {{ log.details.discardMl }}g<span v-if="log.details.evaporationGrams"> − 蒸発分 {{ log.details.evaporationGrams }}g</span> / 計量日 {{ log.details.effectiveDate }}</p>
                                     </template>
                                 </template>
                                 <template v-else>
@@ -1356,68 +1335,6 @@
                     <p class="whitespace-pre-wrap text-slate-600 mt-1">{{ log.details?.description }}</p>
                 </div>
             </section>
-        </div>
-
-        <!-- ================= タブ3: 音声結果 (Google Tasks 連携ログ) ================= -->
-        <div v-show="currentTab === 'voice'" class="space-y-4 no-print animate-slide-up">
-            <div class="bg-slate-100/80 rounded-2xl p-3 border border-slate-200/80 flex items-center justify-between">
-                <div>
-                    <h2 class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                        <i class="fa-solid fa-satellite-dish text-emerald-600"></i> Google Tasks 音声自動連携ログ
-                    </h2>
-                    <p class="text-[10px] text-slate-400 mt-0.5">音声入力されたタスクの判定結果・成否を家族で確認できます</p>
-                </div>
-                <span class="text-[10px] font-bold px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded-full">
-                    直近 {{ voiceLogs.length }} 件
-                </span>
-            </div>
-
-            <div v-if="voiceLogs.length === 0" class="text-center py-12 bg-white/70 rounded-2xl border border-dashed border-slate-200">
-                <i class="fa-solid fa-microphone-lines text-2xl text-slate-300 mb-2 block"></i>
-                <p class="text-slate-400 text-xs font-medium">まだ音声タスクの記録はありません</p>
-                <p class="text-slate-400 text-[10px] mt-1">「マックス 配膳 180 ラベンダー」等と話しかけるとここに成否が記録されます</p>
-            </div>
-
-            <!-- Googleタスク風のタスク完了カード一覧 -->
-            <div v-else class="space-y-2.5">
-                <div v-for="item in voiceLogs" :key="item.id" 
-                    class="bg-white rounded-2xl p-3.5 shadow-xs border transition flex items-start gap-3"
-                    :class="item.status === 'error' ? 'border-rose-200 bg-rose-50/20' : 'border-slate-100 hover:border-slate-200'">
-                    
-                    <!-- アイコン（成功=チェック、エラー=警告バッジ） -->
-                    <div class="mt-0.5 w-6 h-6 rounded-full flex items-center justify-center shrink-0 text-xs font-bold"
-                        :class="item.status === 'error' ? 'bg-rose-100 text-rose-600 border border-rose-300' : 'bg-emerald-100 text-emerald-600 border border-emerald-300'">
-                        <i v-if="item.status === 'error'" class="fa-solid fa-triangle-exclamation text-[10px]"></i>
-                        <i v-else class="fa-solid fa-check text-[11px]"></i>
-                    </div>
-
-                    <div class="min-w-0 flex-1">
-                        <!-- タスクタイトル（Google Tasks風に取り消し線） -->
-                        <div class="flex items-center gap-2 flex-wrap">
-                            <span class="text-xs font-bold"
-                                :class="item.status === 'error' ? 'text-slate-800' : 'line-through text-slate-500 decoration-slate-400'">
-                                {{ item.rawTitle }}
-                            </span>
-                            <span class="text-[9.5px] px-1.5 py-0.2 rounded font-bold"
-                                :class="item.status === 'error' ? 'bg-rose-100 text-rose-700 border border-rose-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'">
-                                {{ item.status === 'error' ? 'エラー・停止' : '自動登録成功' }}
-                            </span>
-                        </div>
-
-                        <!-- 詳細メモ・理由 -->
-                        <p class="text-[11px] mt-1 break-words leading-relaxed"
-                            :class="item.status === 'error' ? 'text-rose-700 font-medium' : 'text-slate-600'">
-                            {{ item.note }}
-                        </p>
-
-                        <!-- 実行日時 -->
-                        <div class="text-[9.5px] text-slate-400 mt-1 flex items-center gap-1">
-                            <i class="fa-regular fa-clock text-[9px]"></i>
-                            <span>{{ item.displayTime || item.timestamp }}</span>
-                        </div>
-                    </div>
-                </div>
-            </div>
         </div>
 
         <!-- ================= A4横 通院レポート印刷領域（印刷時のみ表示） ================= -->
@@ -1671,8 +1588,17 @@
                                     回収時の重さ（器込み g）
                                     <input v-model="form.water.discardMl" type="text" inputmode="decimal" class="w-full border border-cyan-200 rounded-xl p-2.5 mt-1 bg-white" placeholder="下げる時の器の重さ">
                                 </label>
-                                <div class="p-2.5 bg-white rounded-xl border border-cyan-200">
-                                    <p class="text-xs font-bold text-cyan-700">実飲水量 (差分): {{ waterPreview }}</p>
+                                <label class="flex items-center gap-2 text-xs font-bold text-cyan-800 py-1">
+                                    <input type="checkbox" v-model="form.water.evaporationGrams"
+                                        :true-value="EVAPORATION_GRAMS" :false-value="0"
+                                        :disabled="alreadyAdjusted && !form.water.evaporationGrams"
+                                        class="w-4 h-4 accent-cyan-600">
+                                    蒸発分 {{ EVAPORATION_GRAMS }}g を差し引く（1日1回）
+                                </label>
+                                <p v-if="alreadyAdjusted" class="text-xs text-amber-800">この日は別の記録で蒸発分を差し引いています。</p>
+                                <div class="p-2.5 bg-white rounded-xl border border-cyan-200" aria-live="polite">
+                                    <p class="text-xs font-bold text-cyan-700">実飲水量（{{ form.water.evaporationGrams ? '蒸発分を補正' : '差分' }}） {{ waterPreview }}</p>
+                                    <p v-if="form.water.evaporationGrams && waterPreview === '0 g'" class="text-[11px] text-cyan-700">差が {{ EVAPORATION_GRAMS }}g 以下のため、0g で記録します。</p>
                                     <p class="text-[10px] text-slate-400 mt-0.5">※回収・計量日時の集計に算入されます</p>
                                 </div>
                             </template>

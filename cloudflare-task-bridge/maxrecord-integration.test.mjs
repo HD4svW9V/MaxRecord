@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import worker from './worker.mjs';
 
-test('MaxRecordは補液量100mlを保存・編集・表示できる', async () => {
+test('retired bridge has no schedule, OAuth endpoints or log subscription', async () => {
+  const config = await readFile(new URL('./wrangler.toml', import.meta.url), 'utf8');
+  assert.match(config, /^crons = \[\]$/m);
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(html, /fluid: \{ hasFluid: true, fluidMl: 100,/);
-  assert.match(html, /details\.fluidMl = grams\(details\.fluidMl \?\? 100, '補液量'\)/);
-  assert.match(html, /v-model="form\.fluid\.fluidMl"/);
-  assert.match(html, /log\.details\?\.fluidMl \?\? 100/);
+  assert.doesNotMatch(html, /voice_task_logs|voiceLogs|音声結果/);
+  for (const path of ['/','/oauth/start','/oauth/callback','/run','/sync','/status']) {
+    const res = await worker.fetch(new Request('https://example.com' + path));
+    assert.equal(res.status, 410);
+  }
+  await worker.scheduled();
 });
